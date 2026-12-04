@@ -70,6 +70,7 @@ import {
   MODE_OFF,
   NONZERO_EXIT_SUFFIX,
   OPEN_TURN_END,
+  RUN_STATUS_CANCELLED,
   SKILL_SCOPE_RESET,
   SPAWN_AGENT_CALL,
   SUBAGENT_SCOPE_RESET,
@@ -477,6 +478,9 @@ function createParentRun(
     },
   };
   const parent = createRunTree(parentConfig, mode, options.parentRunTree);
+  // A user stop is a deliberate cancel, not a paused run. Set on the tree
+  // directly so it works before and after langsmith's RunTree knows `status`.
+  if (task.isErrorInterrupt) Object.assign(parent, { status: RUN_STATUS_CANCELLED });
 
   options.captureRun(parent, mode, parentMetadata);
   return parent;
