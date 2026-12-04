@@ -253,6 +253,11 @@ export const SPAWN_AGENT_CALL = "spawn_agent";
 export const POST_TOOL_USE_EVENT = "PostToolUse";
 export const STOP_EVENT = "Stop";
 export const USER_PROMPT_SUBMIT_EVENT = "UserPromptSubmit";
+export const POST_MODEL_REQUEST_EVENT = "PostModelRequest";
+export const SAMPLING_REQUEST_KIND = "sampling";
+export const COMPLETED_REQUEST_STATUS = "completed";
+export const HOOK_ONLY_SOURCE = "hook";
+export const INTERRUPTED_TURN_REASON = "interrupted";
 export const DEVELOPMENT_VERSION = "development";
 export const PLUGIN_VERSION = LS_INTEGRATION_VERSION ?? DEVELOPMENT_VERSION;
 

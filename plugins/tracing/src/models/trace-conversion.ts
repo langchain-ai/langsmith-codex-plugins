@@ -2,7 +2,8 @@ import type { Client, RunTree, RunTreeConfig } from "langsmith";
 import type { RepositoryAttributor } from "@langchain/plugins-base/git";
 import type { CodingAgentMetadataOptions } from "@langchain/plugins-base/metadata";
 import type { ParentHeaders } from "./config.js";
-import type { Session, Task, TokenCount } from "./rollout.js";
+import type { HookPayload } from "./hook-input.js";
+import type { LineSchema, Session, Task, TokenCount, TokenUsage } from "./rollout.js";
 import type { TracingMode, TurnMode } from "./tracing-policy.js";
 
 export type ToolRunIdGenerator = (callId: string) => string;
@@ -106,6 +107,7 @@ export interface NoteDetails {
   toolUseId?: string;
   metadata?: Record<string, unknown>;
   parentHeaders?: ParentHeaders;
+  hookPayload?: HookPayload;
 }
 
 export type SavedWalk = Omit<RolloutWalk, "spawnAgentMessages">;
@@ -113,6 +115,16 @@ export type SavedWalk = Omit<RolloutWalk, "spawnAgentMessages">;
 export interface HeldTurn {
   turn: CompletedTurn;
   end: number;
+}
+
+export interface HookRolloutState {
+  openTurnId?: string;
+  lastHookTime?: string;
+  lastModelRequestTime?: string;
+  pendingToolCalls: LineSchema[];
+  pendingToolOutputs: LineSchema[];
+  pendingUsage?: TokenUsage;
+  totalUsage?: TokenUsage;
 }
 
 export interface BuilderState {
@@ -133,4 +145,5 @@ export interface BuilderState {
   heldMessageBytes?: number;
   metadata?: Record<string, unknown>;
   parentHeaders?: ParentHeaders;
+  hookRollout?: HookRolloutState;
 }

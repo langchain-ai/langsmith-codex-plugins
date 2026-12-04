@@ -152,6 +152,12 @@ it("the installed hook definition is synchronous and preserves Stop timing", asy
     timeout: 30,
     statusMessage: "Uploading Codex trace to LangSmith",
   });
+  expect(definition.hooks.PostModelRequest[0].hooks[0]).toEqual({
+    type: "command",
+    command: submit.command,
+    commandWindows: submit.commandWindows,
+    timeout: 10,
+  });
 });
 it("the production bundle consumes exact controls with no credentials, across restarts", async () => {
   const muted = await hook("langsmith-tracing:mute", "control");

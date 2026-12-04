@@ -395,3 +395,156 @@ it("keeps a stubbed call's tool run and shrinks every kind of item the cap reach
     expect.arrayContaining([toolRunId("big-args"), toolRunId("big-input")]),
   );
 });
+
+async function hookOnlyBuilder() {
+  for (const turnId of ["t1", "t2", "t3"])
+    await submitPreference(defaultPrivacyPath(), { sessionId: "thread", turnId, enabled: true });
+  const posts: RunPost[] = [];
+  const patches: RunPatch[] = [];
+  const sink = {
+    post: (run: RunPost) => posts.push(run),
+    patch: (run: RunPatch) => patches.push(run),
+  };
+  const builder = createCodexTranscriptBuilder({
+    sessionId: "thread",
+    savedState: undefined,
+    sink,
+    tracingMode: "full",
+  });
+  const note = (
+    event: string,
+    turnId: string,
+    second: number,
+    hookPayload: Record<string, unknown>,
+    toolUseId?: string,
+  ) =>
+    builder.receiveNote({
+      integration: "codex",
+      event,
+      sessionId: "thread",
+      tracingMode: "full",
+      details: {
+        turnId,
+        toolUseId,
+        hookPayload: { time: hookTime(second), cwd: "/work", model: "gpt", ...hookPayload },
+      },
+      writer: { destinations: [], redact: false },
+    });
+  const modelRequest = (turnId: string, second: number, output: number, kind = "sampling") =>
+    note("PostModelRequest", turnId, second, {
+      kind,
+      status: "completed",
+      token_usage: hookUsage(output),
+    });
+  const tool = (turnId: string, second: number, callId: string, command: string) =>
+    note(
+      "PostToolUse",
+      turnId,
+      second,
+      { tool_name: "Bash", tool_input: { command }, tool_response: `${command} ran` },
+      callId,
+    );
+  return { builder, posts, patches, note, modelRequest, tool };
+}
+
+function hookTime(second: number) {
+  return new Date(Date.UTC(2026, 11, 4, 0, 0, second)).toISOString();
+}
+
+function hookUsage(output: number) {
+  return {
+    input_tokens: 100,
+    cached_input_tokens: 10,
+    output_tokens: output,
+    reasoning_output_tokens: 0,
+    total_tokens: 100 + output,
+  };
+}
+
+function runText(messages: unknown) {
+  return JSON.stringify(messages).match(/"text":"([^"]*)"/)?.[1];
+}
+
+it("traces a turn with no rollout from its hook notes alone", async () => {
+  const { builder, posts, patches, note, modelRequest, tool } = await hookOnlyBuilder();
+  note("UserPromptSubmit", "t1", 0, { prompt: "list files" });
+  modelRequest("t1", 1, 7);
+  tool("t1", 2, "c1", "ls");
+  tool("t1", 3, "c2", "pwd");
+  note("PostModelRequest", "t1", 4, {
+    kind: "sampling",
+    status: "failed",
+    token_usage: hookUsage(1),
+  });
+  modelRequest("t1", 4, 1, "foreground_compaction");
+  modelRequest("t1", 5, 4);
+  modelRequest("t1", 6, 5);
+  note("Stop", "t1", 6, { last_assistant_message: "found a" });
+
+  const llmRuns = posts.filter(({ run_type }) => run_type === "llm");
+  const toolRuns = posts.filter(({ run_type }) => run_type === "tool");
+  expect(runText(posts[0].inputs)).toBe("list files");
+  expect(
+    toolRuns.map(({ name, inputs, outputs, start_time, end_time }) => [
+      name,
+      inputs,
+      runText(outputs),
+      start_time,
+      end_time,
+    ]),
+  ).toEqual([
+    ["Bash", { input: { command: "ls" } }, "ls ran", hookTime(1), hookTime(2)],
+    ["Bash", { input: { command: "pwd" } }, "pwd ran", hookTime(1), hookTime(3)],
+  ]);
+  expect(
+    llmRuns.map(({ metadata, start_time, end_time }) => [
+      metadata.usageMetadata?.output_tokens,
+      start_time,
+      end_time,
+    ]),
+  ).toEqual([
+    [7, hookTime(0), hookTime(1)],
+    [9, hookTime(3), hookTime(6)],
+  ]);
+  expect(runText(llmRuns[1].outputs)).toBe("found a");
+  expect(patches).toEqual([expect.objectContaining({ id: posts[0].id })]);
+  expect(builder.turnOpen()).toBe(false);
+});
+
+it("closes an interrupted hook-only turn when the next prompt arrives", async () => {
+  const { builder, posts, patches, note, modelRequest, tool } = await hookOnlyBuilder();
+  note("UserPromptSubmit", "t1", 0, { prompt: "first" });
+  modelRequest("t1", 1, 7);
+  tool("t1", 2, "c1", "ls");
+  note("UserPromptSubmit", "t2", 10, { prompt: "second" });
+  tool("t1", 11, "late", "pwd");
+  modelRequest("t2", 12, 3);
+  note("Stop", "t2", 13, { last_assistant_message: "done" });
+  note("UserPromptSubmit", "t3", 20, { prompt: "third" });
+  note("PostToolUse", "t3", 21, { tool_name: "Bash" }, "muted");
+  note("Stop", "t3", 21, { last_assistant_message: "ok" });
+
+  const roots = posts.filter(({ parent_run_id }) => parent_run_id === undefined);
+  const closed = patches.map(({ id, end_time, error }) => [id, end_time, error]);
+  expect(
+    posts
+      .filter(({ run_type }) => run_type === "tool")
+      .map(({ name, inputs, start_time }) => [name, inputs, start_time]),
+  ).toEqual([
+    ["Bash", { input: { command: "ls" } }, hookTime(1)],
+    ["Bash", { input: null }, hookTime(20)],
+  ]);
+  expect(
+    posts
+      .filter(({ run_type }) => run_type === "llm")
+      .map(({ metadata }) => metadata.usageMetadata?.output_tokens),
+  ).toEqual([7, 3, undefined, undefined]);
+  expect(closed).toEqual([
+    [expect.any(String), hookTime(2), "Turn interrupted"],
+    [expect.any(String), hookTime(21), undefined],
+  ]);
+  expect(roots.map((run) => runText(run.inputs))).toEqual(["first", "second", "third"]);
+  const turnUsage = roots[1].metadata.providerMetadata?.ls_raw_aggregated_usage;
+  expect((turnUsage as { output_tokens?: number } | undefined)?.output_tokens).toBe(3);
+  expect(builder.turnOpen()).toBe(false);
+});

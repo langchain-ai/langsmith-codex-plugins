@@ -33,7 +33,7 @@ export type SessionMetaPayload = {
   timestamp: string;
   cwd: string;
   originator: string;
-  cli_version: string;
+  cli_version?: string;
   source: string | StringRecord;
   parent_thread_id?: string;
   thread_source?: string;
@@ -199,8 +199,8 @@ type TurnContextPayload = {
   cwd: string;
   current_date?: string;
   timezone?: string;
-  approval_policy: string | StringRecord;
-  sandbox_policy: string | StringRecord;
+  approval_policy?: string | StringRecord;
+  sandbox_policy?: string | StringRecord;
   permission_profile?: unknown;
   network?: {
     allowed_domains: string[];
@@ -212,7 +212,7 @@ type TurnContextPayload = {
   collaboration_mode?: unknown;
   realtime_active?: boolean;
   effort?: unknown;
-  summary: unknown;
+  summary?: unknown;
   user_instructions?: string;
   developer_instructions?: string;
   final_output_json_schema?: unknown;
@@ -276,7 +276,7 @@ type TaskCompletePayload = {
   [key: string]: unknown;
 };
 
-type TokenUsage = {
+export type TokenUsage = {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
@@ -289,7 +289,7 @@ type TokenCountPayload = {
   info?: {
     total_token_usage: TokenUsage;
     last_token_usage: TokenUsage;
-    model_context_window: number;
+    model_context_window?: number;
   } | null;
   rate_limits?: unknown | null;
   [key: string]: unknown;
@@ -379,7 +379,7 @@ export type Session = {
   session_id: string;
   model_provider: string | undefined;
   base_instructions: string | undefined;
-  cli_version: string;
+  cli_version: string | undefined;
   cwd?: string;
   // Derived from `session_meta.source` (root vs spawned subagent thread).
   is_subagent?: boolean;

@@ -22,6 +22,7 @@ import {
   TOOLS_WITH_END_EVENTS,
   TRACER_BUILDER_STATE_VERSION,
 } from "./constants.js";
+import { freshHookRollout, hookRolloutLines } from "./hook-rollout.js";
 import type { AggregateMessage, LineSchema, ResponseItem } from "./models/rollout.js";
 import type {
   BuilderState,
@@ -265,6 +266,27 @@ export const createCodexTranscriptBuilder: CreateTranscriptBuilder = ({
     }
   }
 
+  function readRollout(rollout: LineSchema) {
+    state.lastLineTime = Date.parse(rollout.timestamp);
+    const openTask = walk.task;
+    const measured = openTask?.messages.length ?? 0;
+    if (readRolloutLine(walk, rollout, false)) {
+      const stoppedTurnTail = state.stopClosedTurn && walk.task?.turnId === undefined;
+      state.stopClosedTurn = false;
+      if (stoppedTurnTail) {
+        walk.task = undefined;
+        return;
+      }
+      const turn = finishTurn(walk, state.lastLineTime, state.currentTurnId);
+      if (state.noteSeen) completeTurn(turn);
+      else state.heldTurn = { turn, end: state.lastLineTime };
+      return;
+    }
+    capHeldMessages(walk.task === openTask ? measured : 0);
+    const callId = mentionedCallId(rollout);
+    if (callId !== undefined && state.waitingTools.includes(callId)) postFinishedTools();
+  }
+
   return {
     lineId: () => undefined,
     transcripts: () => (state.transcriptPath === undefined ? [] : [state.transcriptPath]),
@@ -272,25 +294,7 @@ export const createCodexTranscriptBuilder: CreateTranscriptBuilder = ({
     readLine: (path, line: TranscriptLine) => {
       state.transcriptPath ??= path;
       if (path !== state.transcriptPath) return;
-      const rollout = line as LineSchema;
-      state.lastLineTime = Date.parse(rollout.timestamp);
-      const openTask = walk.task;
-      const measured = openTask?.messages.length ?? 0;
-      if (readRolloutLine(walk, rollout, false)) {
-        const stoppedTurnTail = state.stopClosedTurn && walk.task?.turnId === undefined;
-        state.stopClosedTurn = false;
-        if (stoppedTurnTail) {
-          walk.task = undefined;
-          return;
-        }
-        const turn = finishTurn(walk, state.lastLineTime, state.currentTurnId);
-        if (state.noteSeen) completeTurn(turn);
-        else state.heldTurn = { turn, end: state.lastLineTime };
-        return;
-      }
-      capHeldMessages(walk.task === openTask ? measured : 0);
-      const callId = mentionedCallId(rollout);
-      if (callId !== undefined && state.waitingTools.includes(callId)) postFinishedTools();
+      readRollout(line as LineSchema);
     },
     receiveNote: (note) => {
       const details = (note.details ?? {}) as NoteDetails;
@@ -314,6 +318,17 @@ export const createCodexTranscriptBuilder: CreateTranscriptBuilder = ({
       }
       if (held !== undefined && held.turn.completedTurnId === details.turnId)
         completeTurn(held.turn);
+      if (details.hookPayload !== undefined) {
+        state.hookRollout ??= freshHookRollout();
+        const lines = hookRolloutLines(
+          state.hookRollout,
+          sessionId,
+          note.event,
+          details,
+          details.hookPayload,
+        );
+        for (const line of lines) readRollout(line);
+      }
       if (note.event === POST_TOOL_USE_EVENT && details.toolUseId !== undefined) {
         state.waitingTools.push(details.toolUseId);
         postFinishedTools();
