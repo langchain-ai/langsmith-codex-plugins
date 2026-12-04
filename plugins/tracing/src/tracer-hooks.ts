@@ -15,17 +15,42 @@ import {
   MODE_OFF,
   NO_UPLOAD_CREDENTIALS,
   PLUGIN_VERSION,
+  MODE_METADATA,
+  POST_MODEL_REQUEST_EVENT,
 } from "./constants.js";
 import { readJobState } from "./job-context.js";
-import type { CodexHookInput } from "./models/hook-input.js";
+import type { CodexHookInput, HookPayload } from "./models/hook-input.js";
 import type { NoteDetails } from "./models/trace-conversion.js";
+import type { TurnMode } from "./models/tracing-policy.js";
 import { createCodexTranscriptBuilder } from "./tracer-builder.js";
 import { engineStorageRoot, runCodexEngineWorker, writerOptions } from "./tracing-engine.js";
 import { lockedTurnMode } from "./tracing-policy.js";
 import { homeDirectory } from "./utils/home.js";
 import { findRolloutFileByThreadId, readSession } from "./utils/rollout.js";
 
+function payloadFromHook(input: CodexHookInput, tracingMode: TurnMode): HookPayload {
+  const payload = {
+    time: new Date().toISOString(),
+    cwd: input.cwd,
+    model: input.model,
+    tool_name: input.tool_name,
+    kind: input.kind,
+    status: input.status,
+    token_usage: input.token_usage,
+  };
+  if (tracingMode === MODE_METADATA) return payload;
+  return {
+    ...payload,
+    prompt: input.prompt,
+    tool_input: input.tool_input,
+    tool_response: input.tool_response,
+    last_assistant_message: input.last_assistant_message,
+  };
+}
+
 export async function sendTracerNote(input: CodexHookInput): Promise<void> {
+  const modelRequest = input.hook_event_name === POST_MODEL_REQUEST_EVENT;
+  if (input.transcript_path && modelRequest) return;
   const home = homeDirectory();
   const config = await getConfig({ home, cwd: input.cwd, env: process.env });
   const writer = writerOptions(config, engineStorageRoot(home));
@@ -33,20 +58,24 @@ export async function sendTracerNote(input: CodexHookInput): Promise<void> {
   const paths = tracerPaths(path.join(home, CODEX_CONFIG_DIRECTORY));
   if (!config.enabled && !existsSync(paths.lock)) return;
   let launch: Promise<unknown> | undefined;
+  const tracingMode = config.enabled
+    ? lockedTurnMode(config, input.session_id, input.turn_id)
+    : MODE_OFF;
+  const sendsHookPayload = !input.transcript_path && tracingMode !== MODE_OFF;
+  if (modelRequest && !sendsHookPayload) return;
   sendHookNote(
     {
       integration: LS_INTEGRATION,
       event: input.hook_event_name,
       sessionId: input.session_id,
       ...(input.transcript_path ? { transcriptPath: input.transcript_path } : {}),
-      tracingMode: config.enabled
-        ? lockedTurnMode(config, input.session_id, input.turn_id)
-        : MODE_OFF,
+      tracingMode,
       details: {
         turnId: input.turn_id,
         toolUseId: input.tool_use_id,
         metadata: config.metadata,
         parentHeaders: config.parent_headers,
+        ...(sendsHookPayload ? { hookPayload: payloadFromHook(input, tracingMode) } : {}),
       } satisfies NoteDetails,
       writer,
     },

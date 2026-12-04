@@ -22045,6 +22045,9 @@ const XML_ENTITIES = {
 };
 const STUBBED_TOOL_OUTPUT_NOTE = "bytes of output left out here, the full output is on the tool's own run";
 const STUBBED_TURN_MESSAGE_NOTE = "bytes left out here to keep the turn under the tracer's size cap";
+const POST_MODEL_REQUEST_EVENT = "PostModelRequest";
+const HOOK_ONLY_SOURCE = "hook";
+const INTERRUPTED_TURN_REASON = "interrupted";
 const PLUGIN_VERSION = LS_INTEGRATION_VERSION;
 const NO_UPLOAD_CREDENTIALS = {
 	destinations: [],
@@ -24625,6 +24628,177 @@ function withoutRepositoryKeys(base, pinned) {
 	return stripped;
 }
 //#endregion
+//#region src/utils/tokenUsage.ts
+function usageSince(total, start) {
+	if (total == null || start == null) return total;
+	return Object.fromEntries(Object.entries(total).map(([key, value]) => [key, typeof value === "number" ? value - (start[key] ?? 0) : value]));
+}
+function addUsage(total, usage) {
+	return {
+		input_tokens: (total?.input_tokens ?? 0) + usage.input_tokens,
+		cached_input_tokens: (total?.cached_input_tokens ?? 0) + usage.cached_input_tokens,
+		output_tokens: (total?.output_tokens ?? 0) + usage.output_tokens,
+		reasoning_output_tokens: (total?.reasoning_output_tokens ?? 0) + usage.reasoning_output_tokens,
+		total_tokens: (total?.total_tokens ?? 0) + usage.total_tokens
+	};
+}
+//#endregion
+//#region src/hook-rollout.ts
+function freshHookRollout() {
+	return {
+		pendingToolCalls: [],
+		pendingToolOutputs: []
+	};
+}
+function responseItem(timestamp, payload) {
+	return {
+		timestamp,
+		type: "response_item",
+		payload
+	};
+}
+function tokenCountLines(state, timestamp) {
+	const usage = state.pendingUsage;
+	if (usage === void 0) return [];
+	state.pendingUsage = void 0;
+	state.totalUsage = addUsage(state.totalUsage, usage);
+	return [{
+		timestamp,
+		type: "event_msg",
+		payload: {
+			type: "token_count",
+			info: {
+				last_token_usage: usage,
+				total_token_usage: state.totalUsage
+			}
+		}
+	}];
+}
+function heldToolLines(state) {
+	const calls = state.pendingToolCalls;
+	if (calls.length === 0) return [];
+	const lines = [
+		...calls,
+		...tokenCountLines(state, calls[0].timestamp),
+		...state.pendingToolOutputs
+	];
+	state.pendingToolCalls = [];
+	state.pendingToolOutputs = [];
+	return lines;
+}
+function interruptedTurnLines(state) {
+	const turnId = state.openTurnId;
+	const time = state.lastHookTime;
+	if (turnId === void 0 || time === void 0) return [];
+	const aborted = {
+		timestamp: time,
+		type: "event_msg",
+		payload: {
+			type: "turn_aborted",
+			turn_id: turnId,
+			reason: INTERRUPTED_TURN_REASON
+		}
+	};
+	return [
+		...heldToolLines(state),
+		...tokenCountLines(state, time),
+		aborted
+	];
+}
+function newTurnLines(state, sessionId, turnId, hook) {
+	const interrupted = interruptedTurnLines(state);
+	state.openTurnId = turnId;
+	state.lastModelRequestTime = hook.time;
+	const session = {
+		id: sessionId,
+		timestamp: hook.time,
+		cwd: hook.cwd,
+		originator: HOOK_ONLY_SOURCE,
+		source: HOOK_ONLY_SOURCE
+	};
+	const context = {
+		turn_id: turnId,
+		cwd: hook.cwd,
+		model: hook.model ?? ""
+	};
+	const prompt = [{
+		type: "input_text",
+		text: hook.prompt ?? ""
+	}];
+	return [
+		...interrupted,
+		{
+			timestamp: hook.time,
+			type: "session_meta",
+			payload: session
+		},
+		{
+			timestamp: hook.time,
+			type: "event_msg",
+			payload: {
+				type: "task_started",
+				turn_id: turnId
+			}
+		},
+		{
+			timestamp: hook.time,
+			type: "turn_context",
+			payload: context
+		},
+		responseItem(hook.time, {
+			type: "message",
+			role: "user",
+			content: prompt
+		})
+	];
+}
+function holdToolCall(state, callId, hook) {
+	state.pendingToolCalls.push(responseItem(state.lastModelRequestTime ?? hook.time, {
+		type: "function_call",
+		name: hook.tool_name ?? "",
+		arguments: JSON.stringify(hook.tool_input ?? null),
+		call_id: callId
+	}));
+	state.pendingToolOutputs.push(responseItem(hook.time, {
+		type: "function_call_output",
+		call_id: callId,
+		output: hook.tool_response
+	}));
+}
+function finishedModelCallLines(state, hook) {
+	if (!(hook.kind === "sampling" && hook.status === "completed") || !hook.token_usage) return [];
+	const lines = heldToolLines(state);
+	state.pendingUsage = addUsage(state.pendingUsage, hook.token_usage);
+	state.lastModelRequestTime = hook.time;
+	return lines;
+}
+function finalAnswerLines(state, hook) {
+	const lines = heldToolLines(state);
+	const answer = hook.last_assistant_message;
+	if (answer) {
+		const content = [{
+			type: "output_text",
+			text: answer
+		}];
+		lines.push(responseItem(hook.time, {
+			type: "message",
+			role: "assistant",
+			content
+		}));
+	}
+	return [...lines, ...tokenCountLines(state, hook.time)];
+}
+function hookRolloutLines(state, sessionId, event, details, hook) {
+	const lines = [];
+	const inOpenTurn = details.turnId !== void 0 && details.turnId === state.openTurnId;
+	if (event === "UserPromptSubmit" && details.turnId !== void 0) lines.push(...newTurnLines(state, sessionId, details.turnId, hook));
+	if (event === "PostToolUse" && inOpenTurn && details.toolUseId !== void 0) holdToolCall(state, details.toolUseId, hook);
+	if (event === "PostModelRequest") lines.push(...finishedModelCallLines(state, hook));
+	if (event === "Stop") lines.push(...finalAnswerLines(state, hook));
+	state.lastHookTime = hook.time;
+	return lines;
+}
+//#endregion
 //#region src/utils/findLast.ts
 const findLast = (array, predicate) => {
 	for (let i = array.length - 1; i >= 0; i--) if (predicate(array[i])) return array[i];
@@ -24928,12 +25102,6 @@ function typedSkillNames(item) {
 //#region src/utils/omitKey.ts
 function omitKey(value, key) {
 	return Object.fromEntries(Object.entries(value ?? {}).filter(([entry]) => entry !== key));
-}
-//#endregion
-//#region src/utils/tokenUsage.ts
-function usageSince(total, start) {
-	if (total == null || start == null) return total;
-	return Object.fromEntries(Object.entries(total).map(([key, value]) => [key, typeof value === "number" ? value - (start[key] ?? 0) : value]));
 }
 //#endregion
 //#region src/tool-path.ts
@@ -26333,6 +26501,29 @@ const createCodexTranscriptBuilder = ({ sessionId, savedState, sink, tracingMode
 			state.waitingTools = state.waitingTools.filter((id) => id !== callId);
 		}
 	}
+	function readRollout(rollout) {
+		state.lastLineTime = Date.parse(rollout.timestamp);
+		const openTask = walk.task;
+		const measured = openTask?.messages.length ?? 0;
+		if (readRolloutLine(walk, rollout, false)) {
+			const stoppedTurnTail = state.stopClosedTurn && walk.task?.turnId === void 0;
+			state.stopClosedTurn = false;
+			if (stoppedTurnTail) {
+				walk.task = void 0;
+				return;
+			}
+			const turn = finishTurn(walk, state.lastLineTime, state.currentTurnId);
+			if (state.noteSeen) completeTurn(turn);
+			else state.heldTurn = {
+				turn,
+				end: state.lastLineTime
+			};
+			return;
+		}
+		capHeldMessages(walk.task === openTask ? measured : 0);
+		const callId = mentionedCallId(rollout);
+		if (callId !== void 0 && state.waitingTools.includes(callId)) postFinishedTools();
+	}
 	return {
 		lineId: () => void 0,
 		transcripts: () => state.transcriptPath === void 0 ? [] : [state.transcriptPath],
@@ -26340,28 +26531,7 @@ const createCodexTranscriptBuilder = ({ sessionId, savedState, sink, tracingMode
 		readLine: (path, line) => {
 			state.transcriptPath ??= path;
 			if (path !== state.transcriptPath) return;
-			const rollout = line;
-			state.lastLineTime = Date.parse(rollout.timestamp);
-			const openTask = walk.task;
-			const measured = openTask?.messages.length ?? 0;
-			if (readRolloutLine(walk, rollout, false)) {
-				const stoppedTurnTail = state.stopClosedTurn && walk.task?.turnId === void 0;
-				state.stopClosedTurn = false;
-				if (stoppedTurnTail) {
-					walk.task = void 0;
-					return;
-				}
-				const turn = finishTurn(walk, state.lastLineTime, state.currentTurnId);
-				if (state.noteSeen) completeTurn(turn);
-				else state.heldTurn = {
-					turn,
-					end: state.lastLineTime
-				};
-				return;
-			}
-			capHeldMessages(walk.task === openTask ? measured : 0);
-			const callId = mentionedCallId(rollout);
-			if (callId !== void 0 && state.waitingTools.includes(callId)) postFinishedTools();
+			readRollout(line);
 		},
 		receiveNote: (note) => {
 			const details = note.details ?? {};
@@ -26385,6 +26555,11 @@ const createCodexTranscriptBuilder = ({ sessionId, savedState, sink, tracingMode
 				};
 			}
 			if (held !== void 0 && held.turn.completedTurnId === details.turnId) completeTurn(held.turn);
+			if (details.hookPayload !== void 0) {
+				state.hookRollout ??= freshHookRollout();
+				const lines = hookRolloutLines(state.hookRollout, sessionId, note.event, details, details.hookPayload);
+				for (const line of lines) readRollout(line);
+			}
 			if (note.event === "PostToolUse" && details.toolUseId !== void 0) {
 				state.waitingTools.push(details.toolUseId);
 				postFinishedTools();
@@ -26632,7 +26807,28 @@ function writerOptions(config, storageRoot) {
 }
 //#endregion
 //#region src/tracer-hooks.ts
+function payloadFromHook(input, tracingMode) {
+	const payload = {
+		time: (/* @__PURE__ */ new Date()).toISOString(),
+		cwd: input.cwd,
+		model: input.model,
+		tool_name: input.tool_name,
+		kind: input.kind,
+		status: input.status,
+		token_usage: input.token_usage
+	};
+	if (tracingMode === "metadata") return payload;
+	return {
+		...payload,
+		prompt: input.prompt,
+		tool_input: input.tool_input,
+		tool_response: input.tool_response,
+		last_assistant_message: input.last_assistant_message
+	};
+}
 async function sendTracerNote(input) {
+	const modelRequest = input.hook_event_name === POST_MODEL_REQUEST_EVENT;
+	if (input.transcript_path && modelRequest) return;
 	const home = homeDirectory();
 	const config = await getConfig({
 		home,
@@ -26644,17 +26840,21 @@ async function sendTracerNote(input) {
 	const paths = tracerPaths(nodePath.join(home, CODEX_CONFIG_DIRECTORY));
 	if (!config.enabled && !existsSync(paths.lock)) return;
 	let launch;
+	const tracingMode = config.enabled ? lockedTurnMode(config, input.session_id, input.turn_id) : "off";
+	const sendsHookPayload = !input.transcript_path && tracingMode !== "off";
+	if (modelRequest && !sendsHookPayload) return;
 	sendHookNote({
 		integration: LS_INTEGRATION,
 		event: input.hook_event_name,
 		sessionId: input.session_id,
 		...input.transcript_path ? { transcriptPath: input.transcript_path } : {},
-		tracingMode: config.enabled ? lockedTurnMode(config, input.session_id, input.turn_id) : "off",
+		tracingMode,
 		details: {
 			turnId: input.turn_id,
 			toolUseId: input.tool_use_id,
 			metadata: config.metadata,
-			parentHeaders: config.parent_headers
+			parentHeaders: config.parent_headers,
+			...sendsHookPayload ? { hookPayload: payloadFromHook(input, tracingMode) } : {}
 		},
 		writer
 	}, {
@@ -26904,7 +27104,7 @@ function readStdin() {
 //#region src/index.ts
 async function runHook() {
 	const content = await readStdin();
-	if (content.hook_event_name === "PostToolUse") {
+	if (content.hook_event_name === "PostToolUse" || content.hook_event_name === "PostModelRequest") {
 		await sendTracerNote(content);
 		return;
 	}

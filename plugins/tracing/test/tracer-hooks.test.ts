@@ -76,6 +76,56 @@ it("tells a running worker a turn is off once tracing is turned off, without sta
   expect(launchDetachedWorker).not.toHaveBeenCalled();
 });
 
+it("puts what the hooks carried in the note only when Codex keeps no rollout and the turn is traced in full", async () => {
+  const folder = join(home, ".codex", "langsmith_plugins_base");
+  const input = {
+    session_id: "thread",
+    turn_id: "t1",
+    cwd: home,
+    prompt: "hi",
+    transcript_path: null,
+    hook_event_name: "UserPromptSubmit" as const,
+  };
+  await sendTracerNote(input);
+  await handlePromptSubmit({ ...input, turn_id: "t2" });
+  await sendTracerNote({ ...input, turn_id: "t2" });
+  await sendTracerNote({ ...input, turn_id: "t2", transcript_path: join(home, "rollout.jsonl") });
+  vi.stubEnv("TRACE_TO_LANGSMITH", "false");
+  await fs.writeFile(join(folder, "tracer.lock"), JSON.stringify({ pid: process.pid }));
+  await sendTracerNote(input);
+
+  const notes = String(await fs.readFile(join(folder, "notes.jsonl")))
+    .trim()
+    .split("\n");
+  const hookNotes = notes.map((line) => JSON.parse(line)).filter((note) => note.event);
+  expect(hookNotes.map((note) => [note.tracingMode, note.details.hookPayload?.prompt])).toEqual([
+    ["metadata", undefined],
+    ["full", "hi"],
+    ["full", undefined],
+    ["off", undefined],
+  ]);
+});
+
+it("skips the model request hook when Codex keeps a rollout or tracing is off", async () => {
+  const folder = join(home, ".codex", "langsmith_plugins_base");
+  const input = {
+    session_id: "thread",
+    turn_id: "t1",
+    cwd: home,
+    prompt: "",
+    transcript_path: join(home, "rollout.jsonl"),
+    hook_event_name: "PostModelRequest" as const,
+  };
+  await sendTracerNote(input);
+  await expect(fs.access(folder)).rejects.toThrow();
+  vi.stubEnv("TRACE_TO_LANGSMITH", "false");
+  await fs.mkdir(folder, { recursive: true });
+  await fs.writeFile(join(folder, "tracer.lock"), JSON.stringify({ pid: process.pid }));
+  await sendTracerNote({ ...input, transcript_path: null });
+  await expect(fs.access(join(folder, "notes.jsonl"))).rejects.toThrow();
+  expect(launchDetachedWorker).not.toHaveBeenCalled();
+});
+
 it("hands the engine each old session that still has queued work, with the writer it would have used", async () => {
   const sessions = join(home, ".codex", "sessions", "2026");
   await fs.mkdir(sessions, { recursive: true });
