@@ -1,1 +1,2 @@
 plugins/tracing/dist/** linguist-generated=true
+*.sh text eol=lf
