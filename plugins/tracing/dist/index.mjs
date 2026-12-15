@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import { createHash, randomUUID } from "node:crypto";
 import * as nodeFs from "node:fs";
 import { accessSync, appendFileSync, closeSync, constants, copyFileSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, truncateSync, unlinkSync, utimesSync, watch, writeFileSync, writeSync } from "node:fs";

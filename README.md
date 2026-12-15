@@ -44,6 +44,24 @@ Set `workspace_id` as well when your users sign in with the LangSmith CLI. Each 
 
 If the file is broken or fails these checks then tracing stops and Codex explains why. See [the settings guide](https://github.com/langchain-ai/langsmith-plugin-binary/blob/main/docs/settings.md) to set it up.
 
+### Install from npm
+
+The npm package uploads data from Codex runs that happen outside of Codex's runtime (like a sandbox or a CI job). This package is still a work in progress and more improvements are coming.
+
+```bash
+npm install @langchain/langsmith-codex-plugins
+```
+
+Send it `UserPromptSubmit` when a turn starts and `Stop` when it ends, since `Stop` alone leaves the messages out of the trace. Both IDs are in the session's rollout file, where the first line's `payload.id` is the session and each turn's events carry its `turn_id`.
+
+```bash
+export TRACE_TO_LANGSMITH=true LANGSMITH_CODEX_API_KEY=<your key>
+echo '{"hook_event_name":"UserPromptSubmit","session_id":"<session id>","turn_id":"<turn id>","cwd":"<project>","prompt":"<prompt>"}' | npx --no-install langsmith-codex-tracing
+echo '{"hook_event_name":"Stop","session_id":"<session id>","turn_id":"<turn id>","cwd":"<project>","transcript_path":"<rollout file>"}' | npx --no-install langsmith-codex-tracing
+```
+
+The trace uploads in the background a few seconds after `Stop`.
+
 ## Authenticate
 
 The simplest option is to sign in once with the LangSmith CLI, which you can [install from its docs](https://docs.langchain.com/langsmith/langsmith-cli#install) if you don't have it yet:

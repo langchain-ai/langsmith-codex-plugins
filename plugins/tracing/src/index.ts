@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import { dispatchHookCommand } from "@langchain/plugins-base/plugin";
 import {
   ENGINE_WORKER_FLAG,
