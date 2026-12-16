@@ -423,6 +423,7 @@ export type Task = {
   startTokenTotal: TokenCount | undefined;
   error: string | undefined;
   isErrorInterrupt: boolean;
+  abortedAt: number | undefined;
   isReviewResult: boolean;
   typedSkills: string[];
   subagentThreads: string[];

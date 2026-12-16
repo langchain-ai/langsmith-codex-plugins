@@ -549,13 +549,16 @@ it("closes an interrupted hook-only turn when the next prompt arrives", async ()
   expect(builder.turnOpen()).toBe(false);
 });
 
-it("keeps the last model call and its count when Stop carries no reply", async () => {
+it.each([
+  ["Stop carries no reply", "Stop", { last_assistant_message: null }],
+  ["the turn is interrupted", "Interrupt", {}],
+])("keeps the last model call and its count when %s", async (_case, event, payload) => {
   const { builder, posts, note, modelRequest, tool } = await hookOnlyBuilder();
   note("UserPromptSubmit", "t1", 0, { prompt: "list files" });
   modelRequest("t1", 1, 7);
   tool("t1", 2, "c1", "ls");
   modelRequest("t1", 3, 5);
-  note("Stop", "t1", 4, { last_assistant_message: null });
+  note(event, "t1", 4, payload);
 
   expect(
     posts
@@ -595,7 +598,9 @@ it("closes a hook-only turn once on Interrupt and keeps its tool result", async 
   expect(
     posts.filter(({ run_type }) => run_type === "tool").map(({ outputs }) => runText(outputs)),
   ).toEqual(["ls ran"]);
-  expect(patches.map(({ error }) => error)).toEqual(["Turn interrupted"]);
+  expect(patches.map(({ end_time, error }) => [end_time, error])).toEqual([
+    [hookTime(3), "Turn interrupted"],
+  ]);
   const roots = posts.filter(({ parent_run_id }) => parent_run_id === undefined);
   expect(roots.map((run) => [runText(run.inputs), run.error])).toEqual([
     ["first", undefined],

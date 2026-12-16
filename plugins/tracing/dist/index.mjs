@@ -24685,9 +24685,23 @@ function heldToolLines(state) {
 	state.pendingToolOutputs = [];
 	return lines;
 }
-function interruptedTurnLines(state) {
+function replyLines(state, time, answer) {
+	const lines = heldToolLines(state);
+	if (answer || state.pendingUsage) {
+		const content = answer ? [{
+			type: "output_text",
+			text: answer
+		}] : [];
+		lines.push(responseItem(time, {
+			type: "message",
+			role: "assistant",
+			content
+		}));
+	}
+	return [...lines, ...tokenCountLines(state, time)];
+}
+function interruptedTurnLines(state, time) {
 	const turnId = state.openTurnId;
-	const time = state.lastHookTime;
 	if (turnId === void 0 || time === void 0) return [];
 	state.openTurnId = void 0;
 	const aborted = {
@@ -24699,14 +24713,10 @@ function interruptedTurnLines(state) {
 			reason: INTERRUPTED_TURN_REASON
 		}
 	};
-	return [
-		...heldToolLines(state),
-		...tokenCountLines(state, time),
-		aborted
-	];
+	return [...replyLines(state, time, void 0), aborted];
 }
 function newTurnLines(state, sessionId, turnId, hook) {
-	const interrupted = interruptedTurnLines(state);
+	const interrupted = interruptedTurnLines(state, state.lastHookTime);
 	state.openTurnId = turnId;
 	state.lastModelRequestTime = hook.time;
 	const session = {
@@ -24772,30 +24782,14 @@ function finishedModelCallLines(state, hook) {
 	state.lastModelRequestTime = hook.time;
 	return lines;
 }
-function finalAnswerLines(state, hook) {
-	const lines = heldToolLines(state);
-	const answer = hook.last_assistant_message;
-	if (answer || state.pendingUsage) {
-		const content = answer ? [{
-			type: "output_text",
-			text: answer
-		}] : [];
-		lines.push(responseItem(hook.time, {
-			type: "message",
-			role: "assistant",
-			content
-		}));
-	}
-	return [...lines, ...tokenCountLines(state, hook.time)];
-}
 function hookRolloutLines(state, sessionId, event, details, hook) {
 	const lines = [];
 	const inOpenTurn = details.turnId !== void 0 && details.turnId === state.openTurnId;
 	if (event === "UserPromptSubmit" && details.turnId !== void 0) lines.push(...newTurnLines(state, sessionId, details.turnId, hook));
 	if (event === "PostToolUse" && inOpenTurn && details.toolUseId !== void 0) holdToolCall(state, details.toolUseId, hook);
 	if (event === "PostModelRequest" && inOpenTurn) lines.push(...finishedModelCallLines(state, hook));
-	if (event === "Stop") lines.push(...finalAnswerLines(state, hook));
-	if (event === "Interrupt" && inOpenTurn) lines.push(...interruptedTurnLines(state));
+	if (event === "Stop") lines.push(...replyLines(state, hook.time, hook.last_assistant_message));
+	if (event === "Interrupt" && inOpenTurn) lines.push(...interruptedTurnLines(state, hook.time));
 	state.lastHookTime = hook.time;
 	return lines;
 }
@@ -25628,7 +25622,7 @@ function createParentRun(draft, user, agent) {
 	const { task, sessionMeta, isSubagent, approvalPolicy, metadataContext, metadataBase } = draft;
 	const { mode, parentStartTime } = draft;
 	const options = draft.request.options;
-	const parentEndTime = agent.at(-1)?.timestamp.end ?? parentStartTime;
+	const parentEndTime = task.abortedAt ?? agent.at(-1)?.timestamp.end ?? parentStartTime;
 	const parentMetadata = {
 		...metadataContext,
 		runType: task.isErrorInterrupt ? "interrupted" : "root",
@@ -25915,6 +25909,7 @@ function createTask() {
 		startTokenTotal: void 0,
 		error: void 0,
 		isErrorInterrupt: false,
+		abortedAt: void 0,
 		isReviewResult: false,
 		typedSkills: [],
 		subagentThreads: [],
@@ -26065,6 +26060,7 @@ function recordEventMessage(walk, payload, eventTime) {
 	if (payload.type === "stream_error" || payload.type === "task_complete" || payload.type === "turn_complete" || payload.type === "turn_aborted") {
 		walk.task ??= createTask();
 		recordTurnError(walk.task, payload);
+		if (payload.type === "turn_aborted") walk.task.abortedAt = eventTime;
 	}
 }
 function endsTurn(walk, payload, closeOpenTurn) {
