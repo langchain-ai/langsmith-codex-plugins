@@ -17,6 +17,7 @@ import {
   PLUGIN_VERSION,
   MODE_METADATA,
   POST_MODEL_REQUEST_EVENT,
+  INTERRUPT_EVENT,
 } from "./constants.js";
 import { readJobState } from "./job-context.js";
 import type { CodexHookInput, HookPayload } from "./models/hook-input.js";
@@ -49,8 +50,9 @@ function payloadFromHook(input: CodexHookInput, tracingMode: TurnMode): HookPayl
 }
 
 export async function sendTracerNote(input: CodexHookInput): Promise<void> {
-  const modelRequest = input.hook_event_name === POST_MODEL_REQUEST_EVENT;
-  if (input.transcript_path && modelRequest) return;
+  const hookOnlyEvent =
+    input.hook_event_name === POST_MODEL_REQUEST_EVENT || input.hook_event_name === INTERRUPT_EVENT;
+  if (input.transcript_path && hookOnlyEvent) return;
   const home = homeDirectory();
   const config = await getConfig({ home, cwd: input.cwd, env: process.env });
   const writer = writerOptions(config, engineStorageRoot(home));
@@ -62,7 +64,7 @@ export async function sendTracerNote(input: CodexHookInput): Promise<void> {
     ? lockedTurnMode(config, input.session_id, input.turn_id)
     : MODE_OFF;
   const sendsHookPayload = !input.transcript_path && tracingMode !== MODE_OFF;
-  if (modelRequest && !sendsHookPayload) return;
+  if (hookOnlyEvent && !sendsHookPayload) return;
   sendHookNote(
     {
       integration: LS_INTEGRATION,

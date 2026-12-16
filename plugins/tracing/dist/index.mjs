@@ -22045,7 +22045,6 @@ const XML_ENTITIES = {
 };
 const STUBBED_TOOL_OUTPUT_NOTE = "bytes of output left out here, the full output is on the tool's own run";
 const STUBBED_TURN_MESSAGE_NOTE = "bytes left out here to keep the turn under the tracer's size cap";
-const POST_MODEL_REQUEST_EVENT = "PostModelRequest";
 const HOOK_ONLY_SOURCE = "hook";
 const INTERRUPTED_TURN_REASON = "interrupted";
 const PLUGIN_VERSION = LS_INTEGRATION_VERSION;
@@ -24690,6 +24689,7 @@ function interruptedTurnLines(state) {
 	const turnId = state.openTurnId;
 	const time = state.lastHookTime;
 	if (turnId === void 0 || time === void 0) return [];
+	state.openTurnId = void 0;
 	const aborted = {
 		timestamp: time,
 		type: "event_msg",
@@ -24775,11 +24775,11 @@ function finishedModelCallLines(state, hook) {
 function finalAnswerLines(state, hook) {
 	const lines = heldToolLines(state);
 	const answer = hook.last_assistant_message;
-	if (answer) {
-		const content = [{
+	if (answer || state.pendingUsage) {
+		const content = answer ? [{
 			type: "output_text",
 			text: answer
-		}];
+		}] : [];
 		lines.push(responseItem(hook.time, {
 			type: "message",
 			role: "assistant",
@@ -24793,8 +24793,9 @@ function hookRolloutLines(state, sessionId, event, details, hook) {
 	const inOpenTurn = details.turnId !== void 0 && details.turnId === state.openTurnId;
 	if (event === "UserPromptSubmit" && details.turnId !== void 0) lines.push(...newTurnLines(state, sessionId, details.turnId, hook));
 	if (event === "PostToolUse" && inOpenTurn && details.toolUseId !== void 0) holdToolCall(state, details.toolUseId, hook);
-	if (event === "PostModelRequest") lines.push(...finishedModelCallLines(state, hook));
+	if (event === "PostModelRequest" && inOpenTurn) lines.push(...finishedModelCallLines(state, hook));
 	if (event === "Stop") lines.push(...finalAnswerLines(state, hook));
+	if (event === "Interrupt" && inOpenTurn) lines.push(...interruptedTurnLines(state));
 	state.lastHookTime = hook.time;
 	return lines;
 }
@@ -26827,8 +26828,8 @@ function payloadFromHook(input, tracingMode) {
 	};
 }
 async function sendTracerNote(input) {
-	const modelRequest = input.hook_event_name === POST_MODEL_REQUEST_EVENT;
-	if (input.transcript_path && modelRequest) return;
+	const hookOnlyEvent = input.hook_event_name === "PostModelRequest" || input.hook_event_name === "Interrupt";
+	if (input.transcript_path && hookOnlyEvent) return;
 	const home = homeDirectory();
 	const config = await getConfig({
 		home,
@@ -26842,7 +26843,7 @@ async function sendTracerNote(input) {
 	let launch;
 	const tracingMode = config.enabled ? lockedTurnMode(config, input.session_id, input.turn_id) : "off";
 	const sendsHookPayload = !input.transcript_path && tracingMode !== "off";
-	if (modelRequest && !sendsHookPayload) return;
+	if (hookOnlyEvent && !sendsHookPayload) return;
 	sendHookNote({
 		integration: LS_INTEGRATION,
 		event: input.hook_event_name,
@@ -27104,7 +27105,7 @@ function readStdin() {
 //#region src/index.ts
 async function runHook() {
 	const content = await readStdin();
-	if (content.hook_event_name === "PostToolUse" || content.hook_event_name === "PostModelRequest") {
+	if (content.hook_event_name === "PostToolUse" || content.hook_event_name === "PostModelRequest" || content.hook_event_name === "Interrupt") {
 		await sendTracerNote(content);
 		return;
 	}

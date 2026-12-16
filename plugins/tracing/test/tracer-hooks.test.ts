@@ -106,7 +106,7 @@ it("puts what the hooks carried in the note only when Codex keeps no rollout and
   ]);
 });
 
-it("skips the model request hook when Codex keeps a rollout or tracing is off", async () => {
+it("skips the model request and interrupt hooks when Codex keeps a rollout or tracing is off", async () => {
   const folder = join(home, ".codex", "langsmith_plugins_base");
   const input = {
     session_id: "thread",
@@ -117,11 +117,13 @@ it("skips the model request hook when Codex keeps a rollout or tracing is off", 
     hook_event_name: "PostModelRequest" as const,
   };
   await sendTracerNote(input);
+  await sendTracerNote({ ...input, hook_event_name: "Interrupt" });
   await expect(fs.access(folder)).rejects.toThrow();
   vi.stubEnv("TRACE_TO_LANGSMITH", "false");
   await fs.mkdir(folder, { recursive: true });
   await fs.writeFile(join(folder, "tracer.lock"), JSON.stringify({ pid: process.pid }));
   await sendTracerNote({ ...input, transcript_path: null });
+  await sendTracerNote({ ...input, transcript_path: null, hook_event_name: "Interrupt" });
   await expect(fs.access(join(folder, "notes.jsonl"))).rejects.toThrow();
   expect(launchDetachedWorker).not.toHaveBeenCalled();
 });

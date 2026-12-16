@@ -2,6 +2,7 @@ import {
   COMPLETED_REQUEST_STATUS,
   HOOK_ONLY_SOURCE,
   INTERRUPTED_TURN_REASON,
+  INTERRUPT_EVENT,
   POST_MODEL_REQUEST_EVENT,
   POST_TOOL_USE_EVENT,
   SAMPLING_REQUEST_KIND,
@@ -47,6 +48,7 @@ function interruptedTurnLines(state: HookRolloutState): LineSchema[] {
   const turnId = state.openTurnId;
   const time = state.lastHookTime;
   if (turnId === undefined || time === undefined) return [];
+  state.openTurnId = undefined;
   const aborted: LineSchema = {
     timestamp: time,
     type: "event_msg",
@@ -112,8 +114,8 @@ function finishedModelCallLines(state: HookRolloutState, hook: HookPayload): Lin
 function finalAnswerLines(state: HookRolloutState, hook: HookPayload): LineSchema[] {
   const lines = heldToolLines(state);
   const answer = hook.last_assistant_message;
-  if (answer) {
-    const content = [{ type: "output_text", text: answer }];
+  if (answer || state.pendingUsage) {
+    const content = answer ? [{ type: "output_text", text: answer }] : [];
     lines.push(responseItem(hook.time, { type: "message", role: "assistant", content }));
   }
   return [...lines, ...tokenCountLines(state, hook.time)];
@@ -132,8 +134,10 @@ export function hookRolloutLines(
     lines.push(...newTurnLines(state, sessionId, details.turnId, hook));
   if (event === POST_TOOL_USE_EVENT && inOpenTurn && details.toolUseId !== undefined)
     holdToolCall(state, details.toolUseId, hook);
-  if (event === POST_MODEL_REQUEST_EVENT) lines.push(...finishedModelCallLines(state, hook));
+  if (event === POST_MODEL_REQUEST_EVENT && inOpenTurn)
+    lines.push(...finishedModelCallLines(state, hook));
   if (event === STOP_EVENT) lines.push(...finalAnswerLines(state, hook));
+  if (event === INTERRUPT_EVENT && inOpenTurn) lines.push(...interruptedTurnLines(state));
   state.lastHookTime = hook.time;
   return lines;
 }

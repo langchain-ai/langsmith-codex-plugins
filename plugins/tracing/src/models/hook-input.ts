@@ -6,7 +6,7 @@ export interface CodexHookInput {
   session_id: string;
   turn_id: string;
   transcript_path: string | null;
-  hook_event_name: "Stop" | "UserPromptSubmit" | "PostToolUse" | "PostModelRequest";
+  hook_event_name: "Stop" | "UserPromptSubmit" | "PostToolUse" | "PostModelRequest" | "Interrupt";
   cwd: string;
   prompt: string;
   tool_use_id?: string;
