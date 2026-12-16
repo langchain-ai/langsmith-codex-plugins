@@ -76,14 +76,17 @@ The build and the signing both come from
 [Bun](https://bun.com). The Build Binary workflow pins that package by commit SHA while
 `devDependencies` pins it by tag, so move both in one change or `build-binary.test.ts` fails.
 
-Publishing is manual. Tag the release and run the Build Binary workflow from the Actions tab
-against that tag and it attaches both macOS builds to that tag's GitHub Release as a draft.
+Releasing the macOS builds is manual. Tag the release and run the Build Binary workflow from the
+Actions tab against that tag and it attaches both macOS builds to that tag's GitHub Release as a
+draft.
 
 ## Pull requests
 
-There is no publish step for the plugin itself, so merging to `main` is what ships it. Bump
-`version` in `plugins/tracing/.codex-plugin/plugin.json` for a release since a new version is what
-invalidates everyone's plugin cache.
+Merging to `main` is what ships the plugin to Codex. Bump `version` in
+`plugins/tracing/.codex-plugin/plugin.json` for a release since a new version is what invalidates
+everyone's plugin cache, and it also publishes the bundle to npm as
+`@langchain/langsmith-codex-plugins`. If that publish fails, run the Publish to npm workflow again
+by hand from `main` since it skips any version that's already on npm.
 
 Keep a pull request focused and say what changed and why, how you tested it, and any configuration,
 trace shape, privacy or compatibility impact. Cover behaviour changes with tests, keep real

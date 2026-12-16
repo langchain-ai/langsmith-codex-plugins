@@ -1,0 +1,84 @@
+name: Publish to npm
+
+on:
+  push:
+    branches: [main]
+    paths: [plugins/tracing/.codex-plugin/plugin.json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Check for a New Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      unpublished: ${{ steps.version.outputs.unpublished }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check Out the Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the Plugin Version With npm
+        id: version
+        run: |
+          set -euo pipefail
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./plugins/tracing/.codex-plugin/plugin.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if npm view "$name@$version" version 2> npm-view.log; then
+            echo "unpublished=false" >> "$GITHUB_OUTPUT"
+          elif grep -q E404 npm-view.log; then
+            echo "unpublished=true" >> "$GITHUB_OUTPUT"
+          else
+            cat npm-view.log >&2
+            exit 1
+          fi
+
+  publish:
+    name: Publish to npm
+    if: github.ref == 'refs/heads/main' && needs.version.outputs.unpublished == 'true'
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Check Out the Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - name: Install Dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check the Committed Bundle Matches the Source
+        run: pnpm run lint
+      - name: Test
+        run: pnpm run test
+      - name: Set the Package Version From the Plugin
+        run: npm pkg set version="$VERSION"
+      - name: Check the Packed Command Runs
+        run: |
+          set -euo pipefail
+          tarball="$PWD/$(npm pack --silent)"
+          test "$(npx --yes --package "$tarball" langsmith-codex-tracing --version)" = "$VERSION"
+      - name: Publish
+        run: npm publish
