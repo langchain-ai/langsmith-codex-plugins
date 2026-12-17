@@ -62,8 +62,11 @@ export function findRolloutFileByThreadId(
   parentFileName: string,
   threadId: string,
 ): string | undefined {
+  return findRolloutInDirectory(resolveSessionsRoot(parentFileName), threadId);
+}
+
+export function findRolloutInDirectory(root: string, threadId: string): string | undefined {
   const suffix = `-${threadId}.jsonl`;
-  const root = resolveSessionsRoot(parentFileName);
 
   function walk(dir: string): string | undefined {
     let entries: DirectoryEntry[];

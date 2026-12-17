@@ -22014,6 +22014,7 @@ const RUN_COMPLETED = "completed";
 const RUN_ERROR = "error";
 const TRANSCRIPT_LOCATOR_PREFIX = "codex-transcript:";
 const JOB_STATE_FILE_NAME = "langsmith_state.json";
+const CODEX_ARCHIVED_SESSIONS_DIRECTORY = "archived_sessions";
 const CODEX_SESSIONS_DIRECTORY = "sessions";
 const CONTEXT_DIGEST_PATTERN = /^[0-9a-f]{64}$/;
 const STATE_FILE_MAX_AGE_MS = 216e5;
@@ -25231,8 +25232,10 @@ function resolveSessionsRoot(parentFileName) {
 	return nodePath.join(homeDirectory(), CODEX_CONFIG_DIRECTORY, "sessions");
 }
 function findRolloutFileByThreadId(parentFileName, threadId) {
+	return findRolloutInDirectory(resolveSessionsRoot(parentFileName), threadId);
+}
+function findRolloutInDirectory(root, threadId) {
 	const suffix = `-${threadId}.jsonl`;
-	const root = resolveSessionsRoot(parentFileName);
 	function walk(dir) {
 		let entries;
 		try {
@@ -26922,14 +26925,33 @@ async function readLegacySessions(home) {
 	const oldStorage = nodePath.join(home, CODEX_CONFIG_DIRECTORY, ENGINE_STORAGE_DIRECTORY);
 	const queued = await createCaptureStore(oldStorage).enumerateSessions(LS_INTEGRATION).catch(() => []);
 	const sessionsFolder = nodePath.join(home, CODEX_CONFIG_DIRECTORY, CODEX_SESSIONS_DIRECTORY);
+	const archiveFolder = nodePath.join(home, CODEX_CONFIG_DIRECTORY, CODEX_ARCHIVED_SESSIONS_DIRECTORY);
 	const queuedIds = queued.map((s) => s.sessionId);
 	const sessions = [];
 	for (const sessionId of /* @__PURE__ */ new Set([...Object.keys(jobs), ...queuedIds])) {
-		const transcriptPath = findRolloutFileByThreadId(nodePath.join(sessionsFolder, sessionId), sessionId);
+		const transcriptPath = findRolloutInDirectory(sessionsFolder, sessionId);
 		if (transcriptPath === void 0 && !queuedIds.includes(sessionId)) continue;
 		const job = Object.hasOwn(jobs, sessionId) ? jobs[sessionId] : void 0;
 		const context = Object.values(job?.queued_jobs ?? {}).at(-1);
-		const cwd = context?.cwd ?? (transcriptPath && rolloutCwd(transcriptPath)) ?? home;
+		let cwd = context?.cwd;
+		if (cwd === void 0 && transcriptPath !== void 0) cwd = rolloutCwd(transcriptPath);
+		if (cwd === void 0 && transcriptPath === void 0) {
+			const archive = findRolloutInDirectory(archiveFolder, sessionId);
+			if (archive !== void 0) try {
+				cwd = rolloutCwd(archive);
+				if (typeof cwd !== "string" || !nodePath.isAbsolute(cwd)) throw new Error("Archived Codex transcript has no absolute workspace path");
+			} catch (error) {
+				sessions.push({
+					sessionId,
+					transcriptPath: "",
+					updatedAt: 0,
+					writer: NO_UPLOAD_CREDENTIALS,
+					recover: () => Promise.reject(error)
+				});
+				continue;
+			}
+		}
+		cwd ??= home;
 		const writer = writerOptions({
 			...await getConfig({
 				home,

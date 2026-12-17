@@ -144,6 +144,7 @@ export const RECONSTRUCTION_EVENT_PREFIX = "codex-reconstruction:";
 export const TRANSCRIPT_LOCATOR_PREFIX = "codex-transcript:";
 export const CONTEXT_LOCATOR_PREFIX = "codex-context:";
 export const JOB_STATE_FILE_NAME = "langsmith_state.json";
+export const CODEX_ARCHIVED_SESSIONS_DIRECTORY = "archived_sessions";
 export const CODEX_SESSIONS_DIRECTORY = "sessions";
 export const MISSING_ROLLOUT_UPDATED_AT = 0;
 export const CONTEXT_DIGEST_PATTERN = /^[0-9a-f]{64}$/;
