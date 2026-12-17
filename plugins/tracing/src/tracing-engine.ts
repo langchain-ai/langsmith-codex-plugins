@@ -77,6 +77,7 @@ export function createCodexTracingSession(
     writer,
     currentWriter: async () =>
       writerOptions(await getConfig({ home, cwd, env: process.env }), storageRoot),
+    tracingEnabled: async () => (await getConfig({ home, cwd, env: process.env })).enabled,
     reconstruct: (job) => reconstructTranscript(job, config, home, plugin),
     scheduleWake: (wakeSessionId) =>
       launchDetachedWorker([ENGINE_WORKER_FLAG, wakeSessionId, cwd], { storageRoot }),
