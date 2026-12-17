@@ -256,6 +256,7 @@ export const STUBBED_TURN_MESSAGE_NOTE =
 export const SPAWN_AGENT_CALL = "spawn_agent";
 export const POST_TOOL_USE_EVENT = "PostToolUse";
 export const STOP_EVENT = "Stop";
+export const INTERRUPT_EVENT = "Interrupt";
 export const USER_PROMPT_SUBMIT_EVENT = "UserPromptSubmit";
 export const POST_MODEL_REQUEST_EVENT = "PostModelRequest";
 export const SAMPLING_REQUEST_KIND = "sampling";

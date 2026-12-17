@@ -158,6 +158,12 @@ it("the installed hook definition is synchronous and preserves Stop timing", asy
     commandWindows: submit.commandWindows,
     timeout: 10,
   });
+  expect(definition.hooks.Interrupt[0].hooks[0]).toEqual({
+    type: "command",
+    command: submit.command,
+    commandWindows: submit.commandWindows,
+    timeout: 3,
+  });
 });
 it("the production bundle consumes exact controls with no credentials, across restarts", async () => {
   const muted = await hook("langsmith-tracing:mute", "control");

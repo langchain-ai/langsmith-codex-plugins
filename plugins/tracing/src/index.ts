@@ -2,6 +2,7 @@
 import { dispatchHookCommand } from "@langchain/plugins-base/plugin";
 import {
   ENGINE_WORKER_FLAG,
+  INTERRUPT_EVENT,
   PLUGIN_VERSION,
   POST_MODEL_REQUEST_EVENT,
   POST_TOOL_USE_EVENT,
@@ -21,7 +22,8 @@ async function runHook() {
   const content = await readStdin<CodexHookInput>();
   if (
     content.hook_event_name === POST_TOOL_USE_EVENT ||
-    content.hook_event_name === POST_MODEL_REQUEST_EVENT
+    content.hook_event_name === POST_MODEL_REQUEST_EVENT ||
+    content.hook_event_name === INTERRUPT_EVENT
   ) {
     await sendTracerNote(content);
     return;

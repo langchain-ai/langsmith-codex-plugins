@@ -548,3 +548,62 @@ it("closes an interrupted hook-only turn when the next prompt arrives", async ()
   expect((turnUsage as { output_tokens?: number } | undefined)?.output_tokens).toBe(3);
   expect(builder.turnOpen()).toBe(false);
 });
+
+it.each([
+  ["Stop carries no reply", "Stop", { last_assistant_message: null }],
+  ["the turn is interrupted", "Interrupt", {}],
+])("keeps the last model call and its count when %s", async (_case, event, payload) => {
+  const { builder, posts, note, modelRequest, tool } = await hookOnlyBuilder();
+  note("UserPromptSubmit", "t1", 0, { prompt: "list files" });
+  modelRequest("t1", 1, 7);
+  tool("t1", 2, "c1", "ls");
+  modelRequest("t1", 3, 5);
+  note(event, "t1", 4, payload);
+
+  expect(
+    posts
+      .filter(({ run_type }) => run_type === "llm")
+      .map(({ metadata }) => metadata.usageMetadata?.output_tokens),
+  ).toEqual([7, 5]);
+  expect(builder.turnOpen()).toBe(false);
+});
+
+it("keeps a model call count that arrives after the next prompt off the next turn", async () => {
+  const { posts, note, modelRequest } = await hookOnlyBuilder();
+  note("UserPromptSubmit", "t1", 0, { prompt: "first" });
+  note("Stop", "t1", 1, { last_assistant_message: "a" });
+  note("UserPromptSubmit", "t2", 2, { prompt: "second" });
+  modelRequest("t1", 3, 11);
+  modelRequest("t2", 4, 7);
+  note("Stop", "t2", 5, { last_assistant_message: "b" });
+
+  expect(
+    posts
+      .filter(({ run_type }) => run_type === "llm")
+      .map(({ metadata }) => metadata.usageMetadata?.output_tokens),
+  ).toEqual([undefined, 7]);
+});
+
+it("closes a hook-only turn once on Interrupt and keeps its tool result", async () => {
+  const { builder, posts, patches, note, modelRequest, tool } = await hookOnlyBuilder();
+  note("UserPromptSubmit", "t1", 0, { prompt: "first" });
+  modelRequest("t1", 1, 7);
+  tool("t1", 2, "c1", "ls");
+  note("Interrupt", "t1", 3, {});
+  expect(builder.turnOpen()).toBe(false);
+  note("UserPromptSubmit", "t2", 4, { prompt: "second" });
+  note("Interrupt", "t1", 4, {});
+  note("Stop", "t2", 5, { last_assistant_message: "done" });
+
+  expect(
+    posts.filter(({ run_type }) => run_type === "tool").map(({ outputs }) => runText(outputs)),
+  ).toEqual(["ls ran"]);
+  expect(patches.map(({ end_time, error }) => [end_time, error])).toEqual([
+    [hookTime(3), "Turn interrupted"],
+  ]);
+  const roots = posts.filter(({ parent_run_id }) => parent_run_id === undefined);
+  expect(roots.map((run) => [runText(run.inputs), run.error])).toEqual([
+    ["first", undefined],
+    ["second", undefined],
+  ]);
+});

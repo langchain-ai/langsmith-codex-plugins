@@ -2,6 +2,7 @@ import {
   COMPLETED_REQUEST_STATUS,
   HOOK_ONLY_SOURCE,
   INTERRUPTED_TURN_REASON,
+  INTERRUPT_EVENT,
   POST_MODEL_REQUEST_EVENT,
   POST_TOOL_USE_EVENT,
   SAMPLING_REQUEST_KIND,
@@ -43,16 +44,29 @@ function heldToolLines(state: HookRolloutState): LineSchema[] {
   return lines;
 }
 
-function interruptedTurnLines(state: HookRolloutState): LineSchema[] {
+function replyLines(
+  state: HookRolloutState,
+  time: string,
+  answer: string | null | undefined,
+): LineSchema[] {
+  const lines = heldToolLines(state);
+  if (answer || state.pendingUsage) {
+    const content = answer ? [{ type: "output_text", text: answer }] : [];
+    lines.push(responseItem(time, { type: "message", role: "assistant", content }));
+  }
+  return [...lines, ...tokenCountLines(state, time)];
+}
+
+function interruptedTurnLines(state: HookRolloutState, time: string | undefined): LineSchema[] {
   const turnId = state.openTurnId;
-  const time = state.lastHookTime;
   if (turnId === undefined || time === undefined) return [];
+  state.openTurnId = undefined;
   const aborted: LineSchema = {
     timestamp: time,
     type: "event_msg",
     payload: { type: "turn_aborted", turn_id: turnId, reason: INTERRUPTED_TURN_REASON },
   };
-  return [...heldToolLines(state), ...tokenCountLines(state, time), aborted];
+  return [...replyLines(state, time, undefined), aborted];
 }
 
 function newTurnLines(
@@ -61,7 +75,7 @@ function newTurnLines(
   turnId: string,
   hook: HookPayload,
 ): LineSchema[] {
-  const interrupted = interruptedTurnLines(state);
+  const interrupted = interruptedTurnLines(state, state.lastHookTime);
   state.openTurnId = turnId;
   state.lastModelRequestTime = hook.time;
   const session = {
@@ -109,16 +123,6 @@ function finishedModelCallLines(state: HookRolloutState, hook: HookPayload): Lin
   return lines;
 }
 
-function finalAnswerLines(state: HookRolloutState, hook: HookPayload): LineSchema[] {
-  const lines = heldToolLines(state);
-  const answer = hook.last_assistant_message;
-  if (answer) {
-    const content = [{ type: "output_text", text: answer }];
-    lines.push(responseItem(hook.time, { type: "message", role: "assistant", content }));
-  }
-  return [...lines, ...tokenCountLines(state, hook.time)];
-}
-
 export function hookRolloutLines(
   state: HookRolloutState,
   sessionId: string,
@@ -132,8 +136,12 @@ export function hookRolloutLines(
     lines.push(...newTurnLines(state, sessionId, details.turnId, hook));
   if (event === POST_TOOL_USE_EVENT && inOpenTurn && details.toolUseId !== undefined)
     holdToolCall(state, details.toolUseId, hook);
-  if (event === POST_MODEL_REQUEST_EVENT) lines.push(...finishedModelCallLines(state, hook));
-  if (event === STOP_EVENT) lines.push(...finalAnswerLines(state, hook));
+  if (event === POST_MODEL_REQUEST_EVENT && inOpenTurn)
+    lines.push(...finishedModelCallLines(state, hook));
+  if (event === STOP_EVENT)
+    lines.push(...replyLines(state, hook.time, hook.last_assistant_message));
+  if (event === INTERRUPT_EVENT && inOpenTurn)
+    lines.push(...interruptedTurnLines(state, hook.time));
   state.lastHookTime = hook.time;
   return lines;
 }

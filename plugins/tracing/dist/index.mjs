@@ -22046,7 +22046,6 @@ const XML_ENTITIES = {
 };
 const STUBBED_TOOL_OUTPUT_NOTE = "bytes of output left out here, the full output is on the tool's own run";
 const STUBBED_TURN_MESSAGE_NOTE = "bytes left out here to keep the turn under the tracer's size cap";
-const POST_MODEL_REQUEST_EVENT = "PostModelRequest";
 const HOOK_ONLY_SOURCE = "hook";
 const INTERRUPTED_TURN_REASON = "interrupted";
 const PLUGIN_VERSION = LS_INTEGRATION_VERSION;
@@ -24687,10 +24686,25 @@ function heldToolLines(state) {
 	state.pendingToolOutputs = [];
 	return lines;
 }
-function interruptedTurnLines(state) {
+function replyLines(state, time, answer) {
+	const lines = heldToolLines(state);
+	if (answer || state.pendingUsage) {
+		const content = answer ? [{
+			type: "output_text",
+			text: answer
+		}] : [];
+		lines.push(responseItem(time, {
+			type: "message",
+			role: "assistant",
+			content
+		}));
+	}
+	return [...lines, ...tokenCountLines(state, time)];
+}
+function interruptedTurnLines(state, time) {
 	const turnId = state.openTurnId;
-	const time = state.lastHookTime;
 	if (turnId === void 0 || time === void 0) return [];
+	state.openTurnId = void 0;
 	const aborted = {
 		timestamp: time,
 		type: "event_msg",
@@ -24700,14 +24714,10 @@ function interruptedTurnLines(state) {
 			reason: INTERRUPTED_TURN_REASON
 		}
 	};
-	return [
-		...heldToolLines(state),
-		...tokenCountLines(state, time),
-		aborted
-	];
+	return [...replyLines(state, time, void 0), aborted];
 }
 function newTurnLines(state, sessionId, turnId, hook) {
-	const interrupted = interruptedTurnLines(state);
+	const interrupted = interruptedTurnLines(state, state.lastHookTime);
 	state.openTurnId = turnId;
 	state.lastModelRequestTime = hook.time;
 	const session = {
@@ -24773,29 +24783,14 @@ function finishedModelCallLines(state, hook) {
 	state.lastModelRequestTime = hook.time;
 	return lines;
 }
-function finalAnswerLines(state, hook) {
-	const lines = heldToolLines(state);
-	const answer = hook.last_assistant_message;
-	if (answer) {
-		const content = [{
-			type: "output_text",
-			text: answer
-		}];
-		lines.push(responseItem(hook.time, {
-			type: "message",
-			role: "assistant",
-			content
-		}));
-	}
-	return [...lines, ...tokenCountLines(state, hook.time)];
-}
 function hookRolloutLines(state, sessionId, event, details, hook) {
 	const lines = [];
 	const inOpenTurn = details.turnId !== void 0 && details.turnId === state.openTurnId;
 	if (event === "UserPromptSubmit" && details.turnId !== void 0) lines.push(...newTurnLines(state, sessionId, details.turnId, hook));
 	if (event === "PostToolUse" && inOpenTurn && details.toolUseId !== void 0) holdToolCall(state, details.toolUseId, hook);
-	if (event === "PostModelRequest") lines.push(...finishedModelCallLines(state, hook));
-	if (event === "Stop") lines.push(...finalAnswerLines(state, hook));
+	if (event === "PostModelRequest" && inOpenTurn) lines.push(...finishedModelCallLines(state, hook));
+	if (event === "Stop") lines.push(...replyLines(state, hook.time, hook.last_assistant_message));
+	if (event === "Interrupt" && inOpenTurn) lines.push(...interruptedTurnLines(state, hook.time));
 	state.lastHookTime = hook.time;
 	return lines;
 }
@@ -25628,7 +25623,7 @@ function createParentRun(draft, user, agent) {
 	const { task, sessionMeta, isSubagent, approvalPolicy, metadataContext, metadataBase } = draft;
 	const { mode, parentStartTime } = draft;
 	const options = draft.request.options;
-	const parentEndTime = agent.at(-1)?.timestamp.end ?? parentStartTime;
+	const parentEndTime = task.abortedAt ?? agent.at(-1)?.timestamp.end ?? parentStartTime;
 	const parentMetadata = {
 		...metadataContext,
 		runType: task.isErrorInterrupt ? "interrupted" : "root",
@@ -25915,6 +25910,7 @@ function createTask() {
 		startTokenTotal: void 0,
 		error: void 0,
 		isErrorInterrupt: false,
+		abortedAt: void 0,
 		isReviewResult: false,
 		typedSkills: [],
 		subagentThreads: [],
@@ -26065,6 +26061,7 @@ function recordEventMessage(walk, payload, eventTime) {
 	if (payload.type === "stream_error" || payload.type === "task_complete" || payload.type === "turn_complete" || payload.type === "turn_aborted") {
 		walk.task ??= createTask();
 		recordTurnError(walk.task, payload);
+		if (payload.type === "turn_aborted") walk.task.abortedAt = eventTime;
 	}
 }
 function endsTurn(walk, payload, closeOpenTurn) {
@@ -26828,8 +26825,8 @@ function payloadFromHook(input, tracingMode) {
 	};
 }
 async function sendTracerNote(input) {
-	const modelRequest = input.hook_event_name === POST_MODEL_REQUEST_EVENT;
-	if (input.transcript_path && modelRequest) return;
+	const hookOnlyEvent = input.hook_event_name === "PostModelRequest" || input.hook_event_name === "Interrupt";
+	if (input.transcript_path && hookOnlyEvent) return;
 	const home = homeDirectory();
 	const config = await getConfig({
 		home,
@@ -26843,7 +26840,7 @@ async function sendTracerNote(input) {
 	let launch;
 	const tracingMode = config.enabled ? lockedTurnMode(config, input.session_id, input.turn_id) : "off";
 	const sendsHookPayload = !input.transcript_path && tracingMode !== "off";
-	if (modelRequest && !sendsHookPayload) return;
+	if (hookOnlyEvent && !sendsHookPayload) return;
 	sendHookNote({
 		integration: LS_INTEGRATION,
 		event: input.hook_event_name,
@@ -27105,7 +27102,7 @@ function readStdin() {
 //#region src/index.ts
 async function runHook() {
 	const content = await readStdin();
-	if (content.hook_event_name === "PostToolUse" || content.hook_event_name === "PostModelRequest") {
+	if (content.hook_event_name === "PostToolUse" || content.hook_event_name === "PostModelRequest" || content.hook_event_name === "Interrupt") {
 		await sendTracerNote(content);
 		return;
 	}

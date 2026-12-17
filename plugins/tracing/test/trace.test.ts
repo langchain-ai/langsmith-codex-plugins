@@ -1690,7 +1690,7 @@ it.each([
   expect(runs.map((run) => [run.inputs, run.outputs])).toEqual(turn.runs);
 });
 
-it("keeps a tool that finished just before the turn was interrupted", async () => {
+it("keeps a tool that finished just before the turn was interrupted and ends the turn when it was stopped", async () => {
   const lines = [
     { type: "session_meta", payload: { id: "019900bb-0000-7000-8000-bare", cwd: "/w" } },
     { type: "event_msg", payload: { type: "task_started", turn_id: BARE_TURN } },
@@ -1721,6 +1721,9 @@ it("keeps a tool that finished just before the turn was interrupted", async () =
   expect(runs.find((run) => run.name === "report")?.outputs?.messages[0].content).toEqual([
     { type: "text", text: "done" },
   ]);
+  expect(runs.find((run) => run.name === "openai.codex")?.end_time).toBe(
+    Date.parse("2026-10-27T00:00:06.000Z"),
+  );
 });
 
 it("shows reasoning from its summary and leaves out the encrypted copy", async () => {

@@ -442,7 +442,7 @@ function createParentRun(
   const { task, sessionMeta, isSubagent, approvalPolicy, metadataContext, metadataBase } = draft;
   const { mode, parentStartTime } = draft;
   const options = draft.request.options;
-  const parentEndTime = agent.at(-1)?.timestamp.end ?? parentStartTime;
+  const parentEndTime = task.abortedAt ?? agent.at(-1)?.timestamp.end ?? parentStartTime;
 
   // Scope-restricted keys: approval_policy on root only, ls_subagent_* on
   // subagent only. Set undefined elsewhere to override inherited values.
@@ -876,6 +876,7 @@ function createTask(): Task {
     startTokenTotal: undefined,
     error: undefined,
     isErrorInterrupt: false,
+    abortedAt: undefined,
     isReviewResult: false,
     typedSkills: [],
     subagentThreads: [],
@@ -1104,6 +1105,7 @@ function recordEventMessage(walk: RolloutWalk, payload: EventMsgPayload, eventTi
   ) {
     walk.task ??= createTask();
     recordTurnError(walk.task, payload);
+    if (payload.type === "turn_aborted") walk.task.abortedAt = eventTime;
   }
 }
 
