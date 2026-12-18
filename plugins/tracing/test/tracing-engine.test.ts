@@ -1,4 +1,5 @@
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -6,19 +7,26 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const engine = vi.hoisted(() => ({
   options: undefined as Record<string, any> | undefined,
   launch: vi.fn(async () => 4242),
+  useRealSession: false,
 }));
 
-vi.mock("@langchain/plugins-base/plugin", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@langchain/plugins-base/plugin")>()),
-  launchDetachedWorker: engine.launch,
-  openPluginSession: (options: Record<string, any>) => {
-    engine.options = options;
-    return { sessionId: options.sessionId, store: { read: async () => undefined } };
-  },
-}));
+vi.mock("@langchain/plugins-base/plugin", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@langchain/plugins-base/plugin")>();
+  return {
+    ...original,
+    launchDetachedWorker: engine.launch,
+    openPluginSession: (options: Parameters<typeof original.openPluginSession>[0]) => {
+      engine.options = options;
+      if (engine.useRealSession) return original.openPluginSession(options);
+      return { sessionId: options.sessionId, store: { read: async () => undefined } };
+    },
+  };
+});
 
+import { getConfig } from "../src/config.js";
 import type { Config } from "../src/models/config.js";
 import { readJobContext, saveJobContext } from "../src/job-context.js";
+import { runTracerWorker } from "../src/tracer-hooks.js";
 import { createCodexTracingSession } from "../src/tracing-engine.js";
 import {
   contextSourceRef,
@@ -41,6 +49,7 @@ beforeEach(async () => {
   vi.stubEnv("HOME", home);
   engine.options = undefined;
   engine.launch.mockClear();
+  engine.useRealSession = false;
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -246,6 +255,162 @@ async function job(
     },
   };
 }
+
+it("pauses queued reconstruction and uploads when tracing is turned off at the same destination", async () => {
+  for (const key of Object.keys(process.env)) {
+    if (/^(LANGCHAIN_|LANGSMITH_|TRACE_TO_LANGSMITH)/.test(key)) vi.stubEnv(key, undefined);
+  }
+  let uploadStarts = 0;
+  const server = createServer((request, response) => {
+    if (request.method === "POST") uploadStarts++;
+    request.resume();
+    response.setHeader("content-type", "application/json");
+    response.end("{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address() as { port: number };
+    const cwd = path.join(home, "project");
+    await mkdir(cwd);
+    const settings = {
+      api_url: `http://127.0.0.1:${port}`,
+      api_key: "synthetic-key",
+      project: "same-destination",
+    };
+    const setEnabled = (enabled: boolean) =>
+      writeFile(path.join(cwd, "langsmith-plugins.json"), JSON.stringify({ ...settings, enabled }));
+    await setEnabled(true);
+    const config = await getConfig({ home, cwd, env: process.env });
+    const { job: queued, contextRef } = await job();
+    await saveJobContext(home, queued.sessionId, contextRef, {
+      cwd,
+      project: settings.project,
+      metadata: {},
+      parent_headers: undefined,
+    });
+    engine.useRealSession = true;
+    const { session, store } = createCodexTracingSession(config, queued.sessionId, cwd, home)!;
+    await expect(
+      session.queueReconstruction({
+        turnId: queued.turnId,
+        eventId: queued.eventId,
+        sourceRefs: queued.sourceRefs,
+        privacyMode: "full",
+        turnEvidence: { childRunIds: [], closureState: "authoritative" },
+      }),
+    ).resolves.toMatchObject({ status: "published" });
+
+    await setEnabled(false);
+    const result = await session.drain();
+    const savedCaptures = await store.enumerate(queued.integration, queued.sessionId);
+    expect({ result, uploadStarts, savedCaptures: savedCaptures.length }).toEqual({
+      result: "scope-mismatch",
+      uploadStarts: 0,
+      savedCaptures: 0,
+    });
+    expect(readJobContext(home, queued.sessionId, contextRef)).toBeDefined();
+
+    await setEnabled(true);
+    await expect(session.drain()).resolves.toBe("completed");
+    expect(uploadStarts).toBeGreaterThan(0);
+    expect(readJobContext(home, queued.sessionId, contextRef)).toBeUndefined();
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it("migrates archived captures using workspace settings without importing the transcript", async () => {
+  for (const key of Object.keys(process.env)) {
+    if (/^(LANGCHAIN_|LANGSMITH_|TRACE_TO_LANGSMITH)/.test(key)) vi.stubEnv(key, undefined);
+  }
+  const posts: string[] = [];
+  const server = createServer(async (request, response) => {
+    if (request.method === "POST" && request.url === "/runs/batch") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const batch = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        post: { id: string }[];
+      };
+      posts.push(...batch.post.map(({ id }) => id));
+    }
+    response.writeHead(200, { "content-type": "application/json" }).end("{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address() as { port: number };
+    vi.stubEnv("LANGSMITH_CODEX_API_KEY", "synthetic-key");
+    vi.stubEnv("LANGSMITH_CODEX_ENDPOINT", `http://127.0.0.1:${port}`);
+    const cwd = path.join(home, "project");
+    const codex = path.join(home, ".codex");
+    const archive = path.join(codex, "archived_sessions");
+    await mkdir(cwd);
+    await mkdir(archive, { recursive: true });
+    await writeFile(path.join(cwd, "langsmith-plugins.json"), JSON.stringify({ enabled: true }));
+    await writeFile(path.join(codex, "langsmith_state.json"), "{}");
+    const transcript = path.join(archive, "rollout-2026-archived.jsonl");
+    await writeFile(transcript, '{"type":');
+    const config = await getConfig({ home, cwd, env: process.env });
+    const homeConfig = await getConfig({ home, cwd: home, env: process.env });
+    expect(config.enabled).toBe(true);
+    expect(homeConfig).toMatchObject({ enabled: false, api_url: `http://127.0.0.1:${port}` });
+    engine.useRealSession = true;
+    const storage = path.join(codex, "langsmith_engine");
+    const { session } = createCodexTracingSession(config, "archived", cwd, home, storage)!;
+    const id = "019dbc02-0000-7000-8000-000000000001";
+    await expect(
+      session.capture({
+        turnId: "turn",
+        eventId: "run",
+        submission: {
+          operation: "post",
+          integration: "openai-codex",
+          privacyMode: "full",
+          run: {
+            id,
+            trace_id: id,
+            dotted_order: `20260423T000000000000Z${id}`,
+            name: "archived",
+            run_type: "chain",
+            start_time: "2026-04-23T00:00:00Z",
+            end_time: "2026-04-23T00:00:01Z",
+            inputs: {},
+          },
+          metadata: {
+            integration: "openai-codex",
+            threadId: "archived",
+            agentType: "root",
+            runType: "root",
+          },
+        },
+        turnEvidence: { rootRunId: id, childRunIds: [], closureState: "authoritative" },
+      }),
+    ).resolves.toMatchObject({ status: "published" });
+    expect(posts).toEqual([]);
+    await runTracerWorker(home);
+    expect(posts).toEqual([]);
+    await access(storage);
+    await writeFile(
+      transcript,
+      `${JSON.stringify({
+        timestamp: "2026-04-23T00:00:00Z",
+        type: "session_meta",
+        payload: { id: "archived", cwd },
+      })}\n`,
+    );
+    await runTracerWorker(home);
+    expect(posts).toEqual([id]);
+    const snapshot = JSON.parse(
+      await readFile(path.join(codex, "langsmith_plugins_base", "snapshot.json"), "utf8"),
+    );
+    expect(Object.hasOwn(snapshot.sessions, "archived")).toBe(false);
+    expect(Object.hasOwn(snapshot.parked ?? {}, "archived")).toBe(false);
+    await expect(access(storage)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}, 10_000);
 
 it("rebuilds a turn from the settings saved with its job, not the worker's own", async () => {
   const { job: queued, contextRef } = await job();
