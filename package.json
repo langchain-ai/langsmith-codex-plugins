@@ -42,11 +42,11 @@
     "lint:dist": "pnpm run build && git diff --exit-code -- plugins/tracing/dist/index.mjs"
   },
   "devDependencies": {
-    "@langchain/plugins-base": "0.7.6",
+    "@langchain/plugins-base": "0.7.7",
     "@types/node": "^26.6.4",
-    "langsmith": "^0.11.6",
+    "langsmith": "^0.16.3",
     "memfs": "^4.80.0",
-    "oxfmt": "^0.71.0",
+    "oxfmt": "^0.85.0",
     "tsdown": "^0.23.0",
     "typescript": "^7.0.2",
     "uuid": "^14.0.2",
